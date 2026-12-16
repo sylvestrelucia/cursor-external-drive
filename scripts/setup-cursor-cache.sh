@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Move Cursor cache and user data to an external drive via symlinks.
 # Safe to re-run: skips paths already linked correctly.
+#
+# Cache and bulk dirs are symlinked immediately when nothing has them open.
+# Idle ~/.grok sessions and AgentStores are symlinked even while Cursor is
+# open. Live SQLite roots are swapped by finalize-cursor-data.sh after quit.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,19 +17,42 @@ for name in "${SUPPORT_CACHE_DIRS[@]}"; do
   link_dir "${CURSOR_SUPPORT}" "${name}" || log "SKIP ${CURSOR_SUPPORT}/${name}"
 done
 
-if needs_user_data_migration; then
-  if cursor_running; then
-    log "Syncing User + ~/.cursor (Cursor can stay open)..."
-    mkdir -p "${CURSOR_EXTERNAL_BASE}/User" "${CURSOR_HOME_EXTERNAL}"
-    rsync -a "${CURSOR_SUPPORT}/User/" "${CURSOR_EXTERNAL_BASE}/User/"
-    rsync -a "${CURSOR_HOME}/" "${CURSOR_HOME_EXTERNAL}/"
-    log "Sync done. Quit Cursor, then run finalize-cursor-data.sh"
-    exit 0
+for name in "${SUPPORT_BULK_DIRS[@]}"; do
+  migrate_bulk_dir "${name}" || log "SKIP ${CURSOR_SUPPORT}/${name}"
+done
+
+sync_if_real() {
+  local src="$1"
+  local dest="$2"
+  if [[ -d "${src}" && ! -L "${src}" ]]; then
+    log "SYNC ${src} -> ${dest}"
+    mkdir -p "${dest}"
+    rsync_copy -a --safe-links "${src}/" "${dest}/"
   fi
-  link_dir "${CURSOR_SUPPORT}" "User"
-  link_path "${CURSOR_HOME}" "${CURSOR_HOME_EXTERNAL}"
+}
+
+if cursor_or_agent_running; then
+  log "Cursor or the agent host is running. Moving idle data; live databases stay put."
+  relocate_unlocked_children \
+    "${CURSOR_GROK_HOME}/agent-host-daemon/sessions" \
+    "${CURSOR_GROK_EXTERNAL}/agent-host-daemon/sessions"
+  relocate_unlocked_children \
+    "${CURSOR_SUPPORT}/AgentStores/cursor_agent_stores" \
+    "${CURSOR_EXTERNAL_BASE}/AgentStores/cursor_agent_stores"
+  sync_if_real "${CURSOR_SUPPORT}/User" "${CURSOR_EXTERNAL_BASE}/User"
+  sync_if_real "${CURSOR_HOME}" "${CURSOR_HOME_EXTERNAL}"
+  sync_if_real "${CURSOR_GROK_HOME}" "${CURSOR_GROK_EXTERNAL}"
+  sync_if_real "${CURSOR_SUPPORT}/AgentStores" "${CURSOR_EXTERNAL_BASE}/AgentStores"
+  log "Quit Cursor, then run finalize-cursor-data.sh to swap the remaining roots."
 else
-  log "OK  User + ~/.cursor already on external drive"
+  log "Cursor is quit. Swapping data directories for symlinks."
+  absorb_and_link "${CURSOR_SUPPORT}/User" "${CURSOR_EXTERNAL_BASE}/User"
+  absorb_and_link "${CURSOR_HOME}" "${CURSOR_HOME_EXTERNAL}"
+  absorb_and_link "${CURSOR_GROK_HOME}" "${CURSOR_GROK_EXTERNAL}"
+  absorb_and_link "${CURSOR_SUPPORT}/AgentStores" "${CURSOR_EXTERNAL_BASE}/AgentStores"
+  for name in "${SUPPORT_BULK_DIRS[@]}"; do
+    absorb_and_link "${CURSOR_SUPPORT}/${name}" "${CURSOR_EXTERNAL_BASE}/${name}"
+  done
 fi
 
 if [[ -d "${CURSOR_APP_CACHE}" || -L "${CURSOR_APP_CACHE}" ]]; then

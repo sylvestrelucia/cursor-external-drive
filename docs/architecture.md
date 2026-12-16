@@ -15,6 +15,11 @@ How **cursor-external-drive** relocates Cursor data on macOS without modifying t
 /Volumes/<Your Volume>/CursorCache/
 ├── User/                    ← Application Support/Cursor/User
 ├── dot-cursor/              ← ~/.cursor
+├── dot-grok/                ← ~/.grok (agent-host sessions)
+├── AgentStores/             ← Application Support/Cursor/AgentStores
+├── snapshots/
+├── molten/
+├── agent-harness/
 ├── Cache/
 ├── CachedData/
 ├── GPUCache/
@@ -39,10 +44,10 @@ flowchart TD
   B --> C[setup-cursor-cache.sh]
   C --> D{Cache dirs}
   D --> E[rsync + symlink immediately]
-  C --> F{User + ~/.cursor}
-  F --> G{Cursor running?}
-  G -->|Yes| H[rsync copy only]
-  G -->|No| I[symlink directly]
+  C --> F{User, ~/.cursor, ~/.grok, AgentStores}
+  F --> G{Cursor or agent host running?}
+  G -->|Yes| H[symlink idle children, copy live DBs]
+  G -->|No| I[symlink the whole directory]
   H --> J[finalize-cursor-data.sh]
   J --> K[rsync --delete]
   K --> L[replace dirs with symlinks]
@@ -79,6 +84,8 @@ Small Electron/Chromium runtime stores (~10–20 MB total):
 - `sentry/`
 
 These are not symlinked by design; moving them offers little space savings and can complicate crash reporting.
+
+`snapshots`, `molten`, `agent-harness`, `AgentStores`, and `~/.grok` used to be left behind because they did not exist when the cache list was written. They are part of the migration now. Live SQLite files stay internal until Cursor and the agent host have quit.
 
 ## Compatibility
 

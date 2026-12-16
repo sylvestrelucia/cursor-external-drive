@@ -8,7 +8,7 @@
 
 ![Before and after: 40 GB of Cursor data moved from a full Mac internal drive to an external drive](docs/assets/readme-comic.png)
 
-> **cursor-external-drive** is a Bash toolkit that relocates [Cursor](https://cursor.com) (the AI code editor) from your Mac’s internal SSD to an external volume using **symlinks**. It targets the folders that grow largest: `~/Library/Application Support/Cursor/User` (often 30+ GB), `~/.cursor` (agent projects & plans), and Electron cache directories.
+> **cursor-external-drive** is a Bash toolkit that relocates [Cursor](https://cursor.com) (the AI code editor) from your Mac’s internal SSD to an external volume using **symlinks**. It targets the folders that grow largest: `~/Library/Application Support/Cursor/User` (often 30+ GB), `~/.grok` (agent-host sessions), `AgentStores`, `~/.cursor`, and Electron cache directories.
 
 **Also searched as:** Cursor disk space macOS · move Cursor to external drive · Cursor `state.vscdb` too large · free space Cursor IDE · Cursor Application Support symlink · VS Code / Electron cache external SSD
 
@@ -39,6 +39,8 @@
 Cursor on macOS stores data in several locations under your home folder. Over months of use, especially with AI agents and extensions, the total size often reaches **40–50 GB or more** on the internal drive:
 
 - **`state.vscdb`** — global extension and workspace state (SQLite, can exceed 30 GB)
+- **`~/.grok`** — agent-host session databases (often the largest new folder)
+- **`AgentStores`, `snapshots`, `molten`** — per-agent state and codebase snapshots Cursor added after the original cache list
 - **`~/.cursor/projects`** — agent transcripts, MCP config, per-repo context
 - **Electron caches** — `CachedData`, `GPUCache`, `Partitions`, logs
 
@@ -66,17 +68,20 @@ Internal Mac                         External volume (/Volumes/External HD)
 ────────────────                     ──────────────────────────────────────
 ~/Library/Application Support/Cursor/
   User/          ──symlink──►         CursorCache/User/
+  AgentStores/   ──symlink──►         CursorCache/AgentStores/
+  snapshots/     ──symlink──►         CursorCache/snapshots/
+  molten/        ──symlink──►         CursorCache/molten/
   Cache/         ──symlink──►         CursorCache/Cache/
-  CachedData/    ──symlink──►         CursorCache/CachedData/
-  … (13 folders) ──symlink──►         CursorCache/…
+  … (13 cache folders)
 
 ~/.cursor/       ──symlink──►         CursorCache/dot-cursor/
+~/.grok/         ──symlink──►         CursorCache/dot-grok/
 
 ~/Library/Caches/<bundle-id>/ ──►    CursorCache/<bundle-id>/
 ```
 
-1. **Phase 1** — Cache folders are moved and symlinked immediately. `User` and `~/.cursor` are **copied** with `rsync` (Cursor can stay open).
-2. **Phase 2** — After you quit Cursor, a final sync runs and **symlinks replace** the original `User` and `~/.cursor` directories.
+1. **Phase 1** — Cache folders, `snapshots`, `molten`, and `agent-harness` are moved and symlinked immediately when nothing has them open. Idle `~/.grok` session folders and idle AgentStores are symlinked even while Cursor stays open. Live SQLite files (the open session, `User`, `~/.cursor`) are **copied** only.
+2. **Phase 2** — After you quit Cursor, a final sync runs and **symlinks replace** the remaining real directories (`User`, `~/.cursor`, `~/.grok`, `AgentStores`).
 3. **Maintenance** — A LaunchAgent re-applies symlinks if a Cursor update recreates real folders on the internal disk.
 
 See [docs/architecture.md](docs/architecture.md) for paths, detection logic, and design decisions.
@@ -88,12 +93,19 @@ See [docs/architecture.md](docs/architecture.md) for paths, detection logic, and
 | Local path | External folder | Typical size |
 |------------|-----------------|--------------|
 | `~/Library/Application Support/Cursor/User` | `CursorCache/User` | 1–40+ GB |
+| `~/.grok` | `CursorCache/dot-grok` | 10–40+ GB of agent sessions |
+| `~/Library/Application Support/Cursor/AgentStores` | `CursorCache/AgentStores` | several GB |
+| `~/Library/Application Support/Cursor/snapshots` | `CursorCache/snapshots` | several GB |
+| `~/Library/Application Support/Cursor/molten` | `CursorCache/molten` | hundreds of MB |
+| `~/Library/Application Support/Cursor/agent-harness` | `CursorCache/agent-harness` | small |
 | `~/.cursor` | `CursorCache/dot-cursor` | 0.5–2 GB |
 | `~/Library/Application Support/Cursor/Cache` | `CursorCache/Cache` | varies |
 | `~/Library/Application Support/Cursor/CachedData` | `CursorCache/CachedData` | varies |
 | `~/Library/Application Support/Cursor/GPUCache` | `CursorCache/GPUCache` | small |
 | + 10 other cache dirs under `Application Support/Cursor/` | `CursorCache/…` | varies |
 | `~/Library/Caches/<Cursor bundle id>/` | `CursorCache/<same name>/` | small |
+
+**Stays on internal drive** until you quit Cursor: SQLite files a running process still has open (the current agent session, open AgentStores). After finalize, those roots are symlinks too.
 
 **Stays on internal drive** (~10–20 MB, normal Electron runtime): `IndexedDB`, `Local Storage`, `Crashpad`, `sentry`, etc.
 
@@ -228,6 +240,7 @@ All scripts load `~/.config/cursor-external-drive/config.env` (from [`config.exa
 CURSOR_EXTERNAL_VOLUME="/Volumes/External HD"
 CURSOR_EXTERNAL_BASE="${CURSOR_EXTERNAL_VOLUME}/CursorCache"
 CURSOR_DOT_CURSOR_DIR="dot-cursor"
+# CURSOR_GROK_DIR="dot-grok"   # ~/.grok on the external drive
 CURSOR_SCRIPTS_DIR="${HOME}/Library/Scripts/cursor-external-drive"
 CURSOR_LAUNCHD_LABEL="com.example.cursor-external-drive"
 # CURSOR_APP_CACHE_NAME="com.todesktop.XXXXXXXXXX"  # optional; auto-detected
@@ -270,7 +283,7 @@ Not recommended. Cursor expects fast, locally attached storage. Network latency 
 
 ### How long does migration take?
 
-Cache symlinks: seconds. Copying `User` + `~/.cursor`: **10–45+ minutes** depending on `state.vscdb` size and drive speed (SSD vs HDD).
+Cache symlinks: seconds. Copying `User`, `~/.grok`, and `~/.cursor`: **10–45+ minutes** depending on database size and drive speed (SSD vs HDD). Idle agent sessions are removed from the internal disk during phase 1; the open session moves when you finalize.
 
 ### Is my data deleted from the internal drive?
 
